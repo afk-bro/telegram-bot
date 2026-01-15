@@ -25,17 +25,20 @@ Telegram bot for browsing and searching Pine Script files. Uses async/await thro
 
 Selection via `STORE_TYPE` env var ("local" or "github"), instantiated in `create_store()`.
 
-**Command Handlers** (`bot/app.py`): Each Telegram command (/list, /cat, /info, /search) has a dedicated async handler function. Handlers share a global `store` instance.
+**Command Handlers** (`bot/app.py`): Each Telegram command (/list, /cat, /download, /info, /search) has a dedicated async handler function. Handlers share global `store` and `ai_analyzer` instances.
 
 **Pine Script Parser** (`bot/parsing/pine.py`): Regex-based metadata extraction for version, kind (indicator/strategy/library), imports, and input parameters.
+
+**AI Analyzer** (`bot/services/ai_analyzer.py`): Claude-powered script analysis with Pydantic validation. Produces trader-focused summaries with entries/exits, key settings, and warnings. Results are cached by content+prompt hash to `.cache/ai/`. Optional `.meta.json` files alongside scripts provide manual metadata (timeframes, markets) to avoid AI guessing.
 
 **Message Constraints**: Telegram limits messages to 4096 chars. Large outputs are truncated or split into multiple messages.
 
 ## Key Files
 
 - `bot/__main__.py` - Entry point
-- `bot/app.py` - Core bot logic, command handlers, store initialization
+- `bot/app.py` - Core bot logic, command handlers, store/AI initialization
 - `bot/store/base.py` - Abstract `ScriptStore` interface
 - `bot/store/local.py` - Local filesystem implementation
 - `bot/store/github.py` - GitHub API implementation
 - `bot/parsing/pine.py` - Pine Script metadata parser
+- `bot/services/ai_analyzer.py` - AI analysis with caching (requires `ANTHROPIC_API_KEY`)

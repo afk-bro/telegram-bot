@@ -1,11 +1,15 @@
+import json
 import logging
 import os
+from io import BytesIO
+from pathlib import Path
 
 from dotenv import load_dotenv
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from .parsing import format_info, parse_pine
+from .services import AiAnalyzer, format_trader_card
 from .store import GitHubScriptStore, LocalScriptStore, ScriptStore
 
 # Load .env file if present
@@ -47,19 +51,21 @@ def truncate_message(text: str, max_len: int = MAX_MESSAGE_LEN) -> str:
     return text[: max_len - 20] + "\n\n... (truncated)"
 
 
-# Global store instance
+# Global instances
 store: ScriptStore | None = None
+ai_analyzer: AiAnalyzer | None = None
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /start command."""
     await update.message.reply_text(
-        "🌲 Pine Script Bot\n\n"
+        "Pine Script Bot\n\n"
         "Commands:\n"
         "  /list [pattern] - List scripts (default: *.pine)\n"
         "  /cat <path> - Show first 50 lines of a file\n"
         "  /catfull <path> - Show full file\n"
-        "  /info <path> - Show script summary\n"
+        "  /download <path> - Download script as file\n"
+        "  /info <path> - Show script summary (AI-enhanced)\n"
         "  /search <query> - Search across all scripts"
     )
 
@@ -151,8 +157,32 @@ async def cmd_catfull(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text(f"❌ Error: {e}")
 
 
+async def cmd_download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle /download command - send file as document."""
+    if not context.args:
+        await update.message.reply_text("Usage: /download <path>")
+        return
+
+    path = context.args[0]
+    try:
+        content = await store.read_file(path)
+        if content is None:
+            await update.message.reply_text(f"File not found: {path}")
+            return
+
+        # Create file-like object for Telegram
+        bio = BytesIO(content.encode("utf-8"))
+        filename = Path(path).name
+        bio.name = filename
+
+        await update.message.reply_document(document=bio, filename=filename)
+    except Exception as e:
+        logger.exception("Error in /download")
+        await update.message.reply_text(f"Error: {e}")
+
+
 async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /info command - show script summary."""
+    """Handle /info command - show script summary with AI analysis."""
     if not context.args:
         await update.message.reply_text("Usage: /info <path>")
         return
@@ -161,16 +191,39 @@ async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         content = await store.read_file(path)
         if content is None:
-            await update.message.reply_text(f"❌ File not found: {path}")
+            await update.message.reply_text(f"File not found: {path}")
             return
 
+        # Always get deterministic info
         info = parse_pine(content)
-        summary = format_info(info)
 
-        await update.message.reply_text(f"📋 Info for {path}:\n\n{summary}")
+        # Try AI analysis if configured
+        if ai_analyzer:
+            try:
+                # Check for .meta.json alongside the script
+                meta = None
+                meta_path = path.rsplit(".", 1)[0] + ".meta.json"
+                meta_content = await store.read_file(meta_path)
+                if meta_content:
+                    meta = json.loads(meta_content)
+
+                analysis = await ai_analyzer.analyze(path, content, info, meta)
+                trader_card = format_trader_card(analysis)
+                await update.message.reply_text(trader_card)
+            except Exception as e:
+                logger.exception("AI analysis failed, falling back to basic info")
+                summary = format_info(info)
+                await update.message.reply_text(
+                    f"Info for {path}:\n\n{summary}\n\n"
+                    "(AI summary unavailable - temporary error)"
+                )
+        else:
+            # No AI configured, show basic info
+            summary = format_info(info)
+            await update.message.reply_text(f"Info for {path}:\n\n{summary}")
     except Exception as e:
         logger.exception("Error in /info")
-        await update.message.reply_text(f"❌ Error: {e}")
+        await update.message.reply_text(f"Error: {e}")
 
 
 async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -208,7 +261,7 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 def main() -> None:
     """Start the bot."""
-    global store
+    global store, ai_analyzer
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token:
@@ -217,6 +270,17 @@ def main() -> None:
     store = create_store()
     logger.info(f"Using store: {store.__class__.__name__}")
 
+    # Initialize AI analyzer if API key or OAuth token is configured
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get(
+        "ANTHROPIC_CODE_OAUTH_TOKEN"
+    )
+    if anthropic_key:
+        cache_dir = os.getenv("AI_CACHE_DIR", ".cache/ai")
+        ai_analyzer = AiAnalyzer(api_key=anthropic_key, cache_dir=cache_dir)
+        logger.info("AI analysis enabled")
+    else:
+        logger.info("AI analysis disabled (no ANTHROPIC_API_KEY)")
+
     app = Application.builder().token(token).build()
 
     app.add_handler(CommandHandler("start", cmd_start))
@@ -224,6 +288,7 @@ def main() -> None:
     app.add_handler(CommandHandler("list", cmd_list))
     app.add_handler(CommandHandler("cat", cmd_cat))
     app.add_handler(CommandHandler("catfull", cmd_catfull))
+    app.add_handler(CommandHandler("download", cmd_download))
     app.add_handler(CommandHandler("info", cmd_info))
     app.add_handler(CommandHandler("search", cmd_search))
 
