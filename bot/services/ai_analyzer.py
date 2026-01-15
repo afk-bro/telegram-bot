@@ -1,21 +1,21 @@
-"""AI-powered Pine Script analysis using Claude CLI."""
+"""AI-powered Pine Script analysis with pluggable backends."""
 
 import hashlib
 import json
 import logging
 import re
-import subprocess
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
 from ..parsing import PineInfo
+from .backends import AiBackend
 
 logger = logging.getLogger(__name__)
 
 # Version string for cache invalidation - update when prompt/schema changes
-PROMPT_VERSION = "ai_v1_trader_card_2026-01-14"
+PROMPT_VERSION = "ai_v2_trader_card_2026-01-14"
 
 
 class AiAnalysis(BaseModel):
@@ -65,36 +65,77 @@ def _pine_info_to_dict(info: PineInfo) -> dict:
     }
 
 
-def _extract_json_from_result(result: str) -> dict:
-    """Extract JSON from Claude CLI result, handling code blocks."""
-    # Try direct parse first
-    try:
-        return json.loads(result)
-    except json.JSONDecodeError:
-        pass
+def _extract_key_snippets(content: str, max_total: int = 4000) -> str:
+    """Extract key code snippets instead of sending full script.
 
-    # Try extracting from markdown code block
-    match = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", result, re.DOTALL)
-    if match:
-        return json.loads(match.group(1).strip())
+    Extracts:
+    - Header (indicator/strategy/library declaration)
+    - Entry/exit logic (strategy.entry, strategy.exit, strategy.close)
+    - Alert conditions
+    - request.security calls (multi-timeframe)
+    - Key variable assignments
 
-    # Last resort: find JSON object in text
-    match = re.search(r"\{.*\}", result, re.DOTALL)
-    if match:
-        return json.loads(match.group(0))
+    Args:
+        content: Full script content
+        max_total: Maximum total characters to return
 
-    raise ValueError(f"Could not extract JSON from: {result[:200]}")
+    Returns:
+        Concatenated key snippets
+    """
+    lines = content.splitlines()
+    snippets = []
+
+    # Patterns for key sections
+    patterns = {
+        "header": re.compile(r"^\s*(indicator|strategy|library)\s*\(", re.IGNORECASE),
+        "entry_exit": re.compile(
+            r"strategy\.(entry|exit|close|cancel)", re.IGNORECASE
+        ),
+        "alert": re.compile(r"alertcondition\s*\(|alert\s*\(", re.IGNORECASE),
+        "mtf": re.compile(r"request\.(security|security_lower_tf)", re.IGNORECASE),
+        "plot": re.compile(r"^\s*(plot|plotshape|plotchar|bgcolor|barcolor)\s*\("),
+        "condition": re.compile(
+            r"(crossover|crossunder|ta\.\w+|math\.\w+)", re.IGNORECASE
+        ),
+    }
+
+    # Extract matching lines with context
+    for i, line in enumerate(lines):
+        for pattern_name, pattern in patterns.items():
+            if pattern.search(line):
+                # Include some context (1 line before, 2 after)
+                start = max(0, i - 1)
+                end = min(len(lines), i + 3)
+                snippet = "\n".join(lines[start:end])
+                if snippet not in snippets:
+                    snippets.append(f"// [{pattern_name}]\n{snippet}")
+                break
+
+    # Also include first 20 lines for context
+    header_lines = "\n".join(lines[:20])
+    if header_lines not in str(snippets):
+        snippets.insert(0, f"// [file_header]\n{header_lines}")
+
+    result = "\n\n".join(snippets)
+
+    # Truncate if too long
+    if len(result) > max_total:
+        result = result[:max_total] + "\n\n// ... (truncated)"
+
+    return result
 
 
 class AiAnalyzer:
-    """Analyzes Pine Scripts using Claude CLI with caching."""
+    """Analyzes Pine Scripts using pluggable AI backends with caching."""
 
-    def __init__(self, cache_dir: str | Path = ".cache/ai"):
+    def __init__(self, backend: AiBackend, cache_dir: str | Path = ".cache/ai"):
         """Initialize the analyzer.
 
         Args:
+            backend: AI backend to use for generation
             cache_dir: Directory for caching AI results
         """
+        self.backend = backend
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -137,51 +178,22 @@ class AiAnalyzer:
         except OSError as e:
             logger.warning(f"Failed to save cache: {e}")
 
-    def _call_claude_cli(
+    def _build_prompt(
         self, content: str, pine_info: PineInfo, meta: dict | None = None
-    ) -> AiAnalysis:
-        """Call Claude CLI to analyze the script."""
-        # Build user payload
-        user_payload = {
+    ) -> str:
+        """Build the prompt for AI analysis."""
+        # Extract key snippets instead of full code
+        key_snippets = _extract_key_snippets(content)
+
+        payload = {
             "pine_info": _pine_info_to_dict(pine_info),
-            "code_snippet": content[:8000],  # Bounded to avoid token limits
+            "key_code_snippets": key_snippets,
             "required_schema": AiAnalysis.model_json_schema(),
         }
         if meta:
-            user_payload["meta"] = meta
+            payload["meta"] = meta
 
-        prompt = f"{SYSTEM_PROMPT}\n\nAnalyze this Pine Script:\n{json.dumps(user_payload)}"
-
-        # Call Claude CLI
-        result = subprocess.run(
-            [
-                "claude",
-                "-p",
-                "--output-format",
-                "json",
-                "--tools",
-                "",
-                "--model",
-                "sonnet",
-            ],
-            input=prompt,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-
-        if result.returncode != 0:
-            raise RuntimeError(f"Claude CLI failed: {result.stderr}")
-
-        # Parse CLI output
-        cli_output = json.loads(result.stdout)
-        if cli_output.get("is_error"):
-            raise RuntimeError(f"Claude CLI error: {cli_output.get('result')}")
-
-        # Extract and validate JSON from result
-        result_text = cli_output.get("result", "")
-        data = _extract_json_from_result(result_text)
-        return AiAnalysis.model_validate(data)
+        return f"{SYSTEM_PROMPT}\n\nAnalyze this Pine Script:\n{json.dumps(payload)}"
 
     async def analyze(
         self, path: str, content: str, pine_info: PineInfo, meta: dict | None = None
@@ -205,9 +217,16 @@ class AiAnalyzer:
             logger.debug(f"Using cached analysis for {path}")
             return cached
 
-        # Call Claude CLI
+        # Build prompt and call backend
         logger.info(f"Generating AI analysis for {path}")
-        analysis = self._call_claude_cli(content, pine_info, meta)
+        prompt = self._build_prompt(content, pine_info, meta)
+
+        try:
+            data = self.backend.generate(prompt, AiAnalysis.model_json_schema())
+            analysis = AiAnalysis.model_validate(data)
+        except (ValidationError, ValueError) as e:
+            logger.error(f"AI response validation failed: {e}")
+            raise
 
         # Save to cache
         self._save_cache(cache_path, analysis)
