@@ -29,7 +29,7 @@ Selection via `STORE_TYPE` env var ("local" or "github"), instantiated in `creat
 
 **Pine Script Parser** (`bot/parsing/pine.py`): Regex-based metadata extraction for version, kind (indicator/strategy/library), imports, and input parameters.
 
-**AI Analyzer** (`bot/services/ai_analyzer.py`): Claude-powered script analysis with Pydantic validation. Produces trader-focused summaries with entries/exits, key settings, and warnings. Results are cached by content+prompt hash to `.cache/ai/`. Optional `.meta.json` files alongside scripts provide manual metadata (timeframes, markets) to avoid AI guessing.
+**AI Analyzer** (`bot/services/ai_analyzer.py`): Uses Claude CLI (`claude -p`) for script analysis with Pydantic validation. Produces trader-focused summaries with entries/exits, key settings, and warnings. Results are cached by content+prompt hash to `.cache/ai/`. Optional `.meta.json` files alongside scripts provide manual metadata (timeframes, markets) to avoid AI guessing. Requires `claude` CLI to be installed and authenticated.
 
 **Message Constraints**: Telegram limits messages to 4096 chars. Large outputs are truncated or split into multiple messages.
 

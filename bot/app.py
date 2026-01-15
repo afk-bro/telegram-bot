@@ -270,16 +270,15 @@ def main() -> None:
     store = create_store()
     logger.info(f"Using store: {store.__class__.__name__}")
 
-    # Initialize AI analyzer if API key or OAuth token is configured
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get(
-        "ANTHROPIC_CODE_OAUTH_TOKEN"
-    )
-    if anthropic_key:
+    # Initialize AI analyzer using Claude CLI
+    import shutil
+
+    if shutil.which("claude"):
         cache_dir = os.getenv("AI_CACHE_DIR", ".cache/ai")
-        ai_analyzer = AiAnalyzer(api_key=anthropic_key, cache_dir=cache_dir)
-        logger.info("AI analysis enabled")
+        ai_analyzer = AiAnalyzer(cache_dir=cache_dir)
+        logger.info("AI analysis enabled (using Claude CLI)")
     else:
-        logger.info("AI analysis disabled (no ANTHROPIC_API_KEY)")
+        logger.info("AI analysis disabled (claude CLI not found)")
 
     app = Application.builder().token(token).build()
 

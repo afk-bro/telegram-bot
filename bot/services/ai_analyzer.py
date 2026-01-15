@@ -1,12 +1,13 @@
-"""AI-powered Pine Script analysis using Claude."""
+"""AI-powered Pine Script analysis using Claude CLI."""
 
 import hashlib
 import json
 import logging
+import re
+import subprocess
 from pathlib import Path
 from typing import Any, Literal
 
-from anthropic import Anthropic
 from pydantic import BaseModel, ValidationError
 
 from ..parsing import PineInfo
@@ -64,17 +65,36 @@ def _pine_info_to_dict(info: PineInfo) -> dict:
     }
 
 
-class AiAnalyzer:
-    """Analyzes Pine Scripts using Claude with caching."""
+def _extract_json_from_result(result: str) -> dict:
+    """Extract JSON from Claude CLI result, handling code blocks."""
+    # Try direct parse first
+    try:
+        return json.loads(result)
+    except json.JSONDecodeError:
+        pass
 
-    def __init__(self, api_key: str, cache_dir: str | Path = ".cache/ai"):
+    # Try extracting from markdown code block
+    match = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", result, re.DOTALL)
+    if match:
+        return json.loads(match.group(1).strip())
+
+    # Last resort: find JSON object in text
+    match = re.search(r"\{.*\}", result, re.DOTALL)
+    if match:
+        return json.loads(match.group(0))
+
+    raise ValueError(f"Could not extract JSON from: {result[:200]}")
+
+
+class AiAnalyzer:
+    """Analyzes Pine Scripts using Claude CLI with caching."""
+
+    def __init__(self, cache_dir: str | Path = ".cache/ai"):
         """Initialize the analyzer.
 
         Args:
-            api_key: Anthropic API key
             cache_dir: Directory for caching AI results
         """
-        self.client = Anthropic(api_key=api_key)
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -117,10 +137,10 @@ class AiAnalyzer:
         except OSError as e:
             logger.warning(f"Failed to save cache: {e}")
 
-    def _call_claude(
+    def _call_claude_cli(
         self, content: str, pine_info: PineInfo, meta: dict | None = None
     ) -> AiAnalysis:
-        """Call Claude API to analyze the script."""
+        """Call Claude CLI to analyze the script."""
         # Build user payload
         user_payload = {
             "pine_info": _pine_info_to_dict(pine_info),
@@ -130,46 +150,38 @@ class AiAnalyzer:
         if meta:
             user_payload["meta"] = meta
 
-        response = self.client.messages.create(
-            model="claude-sonnet-4-20250514",
-            max_tokens=1000,
-            temperature=0.2,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": json.dumps(user_payload)}],
+        prompt = f"{SYSTEM_PROMPT}\n\nAnalyze this Pine Script:\n{json.dumps(user_payload)}"
+
+        # Call Claude CLI
+        result = subprocess.run(
+            [
+                "claude",
+                "-p",
+                "--output-format",
+                "json",
+                "--tools",
+                "",
+                "--model",
+                "sonnet",
+            ],
+            input=prompt,
+            capture_output=True,
+            text=True,
+            timeout=120,
         )
 
-        # Extract text from response
-        text = "".join(
-            block.text
-            for block in response.content
-            if getattr(block, "type", None) == "text"
-        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Claude CLI failed: {result.stderr}")
 
-        # Try to parse JSON
-        try:
-            data = json.loads(text)
-            return AiAnalysis.model_validate(data)
-        except (json.JSONDecodeError, ValidationError) as e:
-            logger.warning(f"Invalid JSON from Claude, retrying: {e}")
-            # Single retry with fix prompt
-            retry_response = self.client.messages.create(
-                model="claude-sonnet-4-20250514",
-                max_tokens=1000,
-                temperature=0.1,
-                system=SYSTEM_PROMPT,
-                messages=[
-                    {"role": "user", "content": json.dumps(user_payload)},
-                    {"role": "assistant", "content": text},
-                    {"role": "user", "content": "Fix JSON only. Return valid JSON."},
-                ],
-            )
-            retry_text = "".join(
-                block.text
-                for block in retry_response.content
-                if getattr(block, "type", None) == "text"
-            )
-            data = json.loads(retry_text)
-            return AiAnalysis.model_validate(data)
+        # Parse CLI output
+        cli_output = json.loads(result.stdout)
+        if cli_output.get("is_error"):
+            raise RuntimeError(f"Claude CLI error: {cli_output.get('result')}")
+
+        # Extract and validate JSON from result
+        result_text = cli_output.get("result", "")
+        data = _extract_json_from_result(result_text)
+        return AiAnalysis.model_validate(data)
 
     async def analyze(
         self, path: str, content: str, pine_info: PineInfo, meta: dict | None = None
@@ -193,9 +205,9 @@ class AiAnalyzer:
             logger.debug(f"Using cached analysis for {path}")
             return cached
 
-        # Call Claude (synchronous, but wrapped in async for consistency)
+        # Call Claude CLI
         logger.info(f"Generating AI analysis for {path}")
-        analysis = self._call_claude(content, pine_info, meta)
+        analysis = self._call_claude_cli(content, pine_info, meta)
 
         # Save to cache
         self._save_cache(cache_path, analysis)
