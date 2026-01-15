@@ -15,7 +15,7 @@ from .backends import AiBackend
 logger = logging.getLogger(__name__)
 
 # Version string for cache invalidation - update when prompt/schema changes
-PROMPT_VERSION = "ai_v3_key_settings_fix_2026-01-15"
+PROMPT_VERSION = "ai_v4_parsed_defaults_2026-01-15"
 
 
 class AiAnalysis(BaseModel):
@@ -46,13 +46,19 @@ CRITICAL RULES:
 - Never recommend specific timeframes/markets unless meta.json provides them.
 - Keep lists concise: max 8 items per list, max 6 key_settings.
 
-KEY_SETTINGS FORMAT (required fields for each setting):
+KEY_SETTINGS - ACCURACY REQUIRED:
+The pine_info.inputs array contains AUTHORITATIVE parsed data with exact defaults from the code.
+You MUST use these exact values - do NOT guess or infer defaults from snippets.
+
+For each key_setting, copy the values directly from pine_info.inputs:
 {
-  "name": "i_settingName",
-  "group": "Risk" or "Entry" or "Exit" etc (from the input's group parameter),
-  "default": the actual default value from the code (e.g., 20, "ema", true, 1.5),
-  "why_it_matters": brief trader-relevant explanation (e.g., "affects stop distance")
+  "name": <copy from inputs.name>,
+  "group": <copy from inputs.group, or infer category like "Risk"/"Entry"/"Exit" if group is a variable name>,
+  "default": <copy EXACTLY from inputs.default - this is the ground truth>,
+  "why_it_matters": <your explanation of what this setting controls>
 }
+
+Select the 6 most important settings for traders (risk, entries, exits).
 
 Return ONLY valid JSON matching the schema. No extra text, no markdown, no code blocks."""
 
@@ -67,7 +73,7 @@ def _pine_info_to_dict(info: PineInfo) -> dict:
         "line_count": info.line_count,
         "imports": [{"module": i.module, "alias": i.alias} for i in info.imports],
         "inputs": [
-            {"name": i.name, "type": i.input_type, "group": i.group}
+            {"name": i.name, "type": i.input_type, "default": i.default, "group": i.group}
             for i in info.inputs
         ],
     }

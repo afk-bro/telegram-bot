@@ -17,6 +17,7 @@ class PineInput:
     name: str
     input_type: str  # e.g., "int", "float", "bool", "string", "source"
     line: str  # original line for reference
+    default: str | None = None  # default value as string
     group: str | None = None
 
 
@@ -54,8 +55,22 @@ IMPORT_PATTERN = re.compile(
 INPUT_PATTERN = re.compile(
     r'(\w+)\s*=\s*input\.(\w+)\s*\('
 )
+# Extract default value - first argument to input.*()
+# Handles: input.int(20, ...), input.bool(false, ...), input.string("value", ...)
+INPUT_DEFAULT_PATTERN = re.compile(
+    r'input\.\w+\s*\(\s*'
+    r'('
+    r'"[^"]*"'  # double-quoted string
+    r"|'[^']*'"  # single-quoted string
+    r'|[\w.+-]+'  # number, bool, or identifier
+    r')'
+)
 INPUT_GROUP_PATTERN = re.compile(
     r'group\s*=\s*["\']([^"\']+)["\']'
+)
+# Also handle group = VARIABLE (common pattern)
+INPUT_GROUP_VAR_PATTERN = re.compile(
+    r'group\s*=\s*(\w+)'
 )
 
 
@@ -108,14 +123,23 @@ def parse_pine(content: str) -> PineInfo:
             name = input_match.group(1)
             input_type = input_match.group(2)
 
-            # Check for group
+            # Extract default value
+            default_match = INPUT_DEFAULT_PATTERN.search(line)
+            default = default_match.group(1) if default_match else None
+
+            # Check for group (quoted string first, then variable)
             group_match = INPUT_GROUP_PATTERN.search(line)
-            group = group_match.group(1) if group_match else None
+            if group_match:
+                group = group_match.group(1)
+            else:
+                group_var_match = INPUT_GROUP_VAR_PATTERN.search(line)
+                group = group_var_match.group(1) if group_var_match else None
 
             info.inputs.append(
                 PineInput(
                     name=name,
                     input_type=input_type,
+                    default=default,
                     group=group,
                     line=line.strip(),
                 )
