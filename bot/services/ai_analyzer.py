@@ -15,7 +15,7 @@ from .backends import AiBackend
 logger = logging.getLogger(__name__)
 
 # Version string for cache invalidation - update when prompt/schema changes
-PROMPT_VERSION = "ai_v2_trader_card_2026-01-14"
+PROMPT_VERSION = "ai_v3_key_settings_fix_2026-01-15"
 
 
 class AiAnalysis(BaseModel):
@@ -45,6 +45,14 @@ CRITICAL RULES:
 - If entries/exits cannot be detected, put empty list [] and add note to confidence_notes.
 - Never recommend specific timeframes/markets unless meta.json provides them.
 - Keep lists concise: max 8 items per list, max 6 key_settings.
+
+KEY_SETTINGS FORMAT (required fields for each setting):
+{
+  "name": "i_settingName",
+  "group": "Risk" or "Entry" or "Exit" etc (from the input's group parameter),
+  "default": the actual default value from the code (e.g., 20, "ema", true, 1.5),
+  "why_it_matters": brief trader-relevant explanation (e.g., "affects stop distance")
+}
 
 Return ONLY valid JSON matching the schema. No extra text, no markdown, no code blocks."""
 
